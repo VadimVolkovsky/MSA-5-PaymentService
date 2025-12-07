@@ -1,0 +1,22 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+Person(customer, "Пользователь", "Инициирует платеж и получает уведомления")
+
+System_Boundary(op, "OrchestrPay Platform") {
+    Container(orchestrator, "Orchestration Service", "Java/Spring + Camunda", "Исполняет BPMN/Saga, управляет состояниями, retry, timeouts, компенсациями")
+    Container(payment, "Payment Service", "Java/Spring", "Доменная логика платежей")
+    Container(fraud, "FraudCheck Service", "Java/Spring", "Антифрод-проверки: internal + external providers")
+    Container(notification, "Notification Service", "Node.js", "Отправляет уведомления клиенту")
+    Container(redis, "Redis", "In-memory store", "Кэш итогов проверок, лимитов, временных статусов")
+    Container(db, "PostgreSQL", "SQL Database", "Транзакции, состояние Saga (хранится оркестратором)")
+}
+
+Rel(customer, orchestrator, "Инициирует платёж")
+Rel(orchestrator, payment, "Команды: reserve, charge, refund, settle")
+Rel(orchestrator, fraud, "Запросы fraud-check")
+Rel(orchestrator, notification, "Отправка статусов")
+Rel(orchestrator, redis, "Кэширование промежуточных данных")
+Rel(orchestrator, db, "Чтение/запись транзакций и состояний")
+
+@enduml
