@@ -1,20 +1,59 @@
 @startuml
 !include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
 
-Person(customer, "Пользователь", "Инициирует платеж и получает уведомления")
+LAYOUT_LEFT_RIGHT()
+title OrchestrPay — упрощённый пошаговый процесс оплаты (C4-представление шагов BPMN)
 
-System_Boundary(op, "OrchestrPay Platform") {
-    Container(payment, "Payment Service", "Java/Spring", "Доменная логика платежей + встроенный orchestration engine (Camunda)")
-    Container(fraud, "FraudCheck Service", "Java/Spring", "Антифрод-проверки: internal + external providers")
-    Container(notification, "Notification Service", "Node.js", "Отправляет уведомления клиенту")
-    Container(redis, "Redis", "In-memory store", "Кэш итогов проверок, лимитов, временных статусов")
-    Container(db, "PostgreSQL", "SQL Database", "Транзакции, логи, состояние Saga")
+/' Контекст: пользователь и платформа '/
+Person(user, "Пользователь", "Инициирует заказ и платёж")
+
+System_Boundary(sp, "OrchestrPay Payment Flow") {
+  Container(start, "Payment Initiated", "Event", "Старт процесса — пользователь инициирует платёж")
+  Container(create, "Create Payment", "Task", "Создать запись платежа, assign correlation-id")
+  Container(reserve, "Reserve Funds (hold)", "Task", "Резерв средств на счёте плательщика")
+  Container(fraud, "FraudCheck", "Task", "Антифрод: ALLOW / DENY / MANUAL")
+  Container(manual, "Manual Review (wait up to 20m)", "User Task", "Оператор решает; есть таймер cut-off")
+  Container(compliance, "Compliance Checks", "Task", "AML / GeoRisk / Limits")
+  Container(charge, "Charge Account", "Task", "Финальный дебет со счёта (если одобрено)")
+  Container(settle, "Transfer to Merchant (settlement)", "Task", "Перевод денег контрагенту")
+  Container(notify_ok, "Notify Customer — Success", "Task", "Уведомление о успешном платеже")
+  Container(mark_susp, "Mark Suspicious & Alert Security", "Task", "Пометка как подозрительная транзакция")
+  Container(refund, "Refund / Auto Return", "Compensation Task", "Авто-возврат средств клиенту при откате")
+  Container(release, "Release Reservation", "Compensation Task", "Снять hold (если не было списания)")
+  Container(notify_fail, "Notify Customer — Failure", "Task", "Уведомление о неуспехе/блокировке")
+  Container(end, "End", "Event", "Завершение процесса")
 }
 
-Rel(customer, payment, "Инициирует платёж")
-Rel(payment, fraud, "Запросы fraud-check")
-Rel(payment, notification, "Отправка статусов")
-Rel(payment, redis, "Кэширование промежуточных данных")
-Rel(payment, db, "Чтение/запись транзакций и состояний")
+' Связи (пошаговая последовательность) '
+Rel(user, start, "инициирует", "HTTPS")
+Rel(start, create, "->")
+Rel(create, reserve, "->")
+Rel(reserve, fraud, "->")
+
+' Ветка результата FraudCheck: ALLOW / DENY / MANUAL '
+Rel(fraud, compliance, "ALLOW", "internal API")
+Rel(fraud, mark_susp, "DENY", "internal API")
+Rel(fraud, manual, "MANUAL", "создать задачу и запустить таймер")
+
+' Manual review возвращает одно из двух (через оператор / timeout) '
+Rel(manual, compliance, "APPROVE (or timeout → auto-approve)", "human/timeout")
+Rel(manual, mark_susp, "DENY", "human decision")
+
+' Дальше: compliance '
+Rel(compliance, charge, "APPROVE", "internal API")
+Rel(compliance, mark_susp, "DENY", "internal API")
+
+' Успех: charge → settle → notify → end '
+Rel(charge, settle, "->")
+Rel(settle, notify_ok, "->")
+Rel(notify_ok, end, "->")
+
+' Откат/компенсации при DENY или ошибках '
+Rel(mark_susp, release, "если был only reserve", "compensate")
+Rel(mark_susp, refund, "если charge уже выполнен", "compensate")
+Rel(release, notify_fail, "->")
+Rel(refund, notify_fail, "->")
+Rel(notify_fail, end, "->")
+
 
 @enduml
